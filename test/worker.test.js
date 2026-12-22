@@ -56,16 +56,16 @@ function weatherResponse(url) {
     hourly: {
       time: hourly(() => 0).time,
       temperature_2m: series(temp),
-      apparent_temperature: series(summit ? 39 : 45),
+      apparent_temperature: series(summit ? conditions.summitFeels : 45),
       weather_code: series(conditions.code),
       is_day: series(conditions.isDay),
       relative_humidity_2m: series(summit ? 85 : 80),
       wind_speed_10m: series(conditions.wind),
       wind_direction_10m: series(conditions.windDirection),
       cloud_cover: series(10),
-      cloud_cover_low: series(10),
-      cloud_cover_mid: series(20),
-      cloud_cover_high: series(30),
+      cloud_cover_low: series(conditions.clouds),
+      cloud_cover_mid: series(15),
+      cloud_cover_high: series(5),
       precipitation_probability: series(conditions.rain),
       shortwave_radiation: series(0),
     },
@@ -134,6 +134,8 @@ beforeEach(() => {
   conditions = {
     baseTemp: 50,
     summitTemp: 46,
+    summitFeels: 39,
+    clouds: 10,
     wind: 2,
     code: 0,
     isDay: 0,
@@ -156,13 +158,13 @@ afterEach(() => {
 describe('report contents', () => {
   test('shows a table of base and summit conditions', async () => {
     const report = await runCron();
-    assert.match(report, /^Mission Peak: Tuesday, Jan 13$/m);
-    assert.match(report, /^5am \| Base \| Summit$/m);
+    assert.match(report, /^Mission Peak: Tuesday, Jan 13 at 5am$/m);
+    assert.match(report, /^Conditions \| Base \| Summit$/m);
     assert.match(report, /^Temperature \| 50°F \| 46°F$/m);
     assert.match(report, /^Feels like \| 45°F \| 39°F$/m);
     assert.match(report, /^Wind \| 2 mph W \| 2 mph W$/m);
     assert.match(report, /^Humidity \| 80% \| 85%$/m);
-    assert.match(report, /Low 10%, Mid 20%, High 30%/);
+    assert.match(report, /Low 10%, Mid 15%, High 5%/);
     assert.match(report, /Sunrise:\* 7:22am/);
     assert.match(report, /Gloves:\* Yes, recommended/);
   });
@@ -170,7 +172,7 @@ describe('report contents', () => {
   test('has a tiny summary for notifications', async () => {
     await runCron();
     assert.equal(sent[0].body.text,
-      'Mission Peak Tue 5am: Clear, 46°F at summit (feels like 39°F)');
+      'Mission Peak Tue 5am: Clear and Cold, 46°F at summit (feels like 39°F)');
   });
 
   test('table cells are never empty and rows match the column count', async () => {
@@ -182,19 +184,29 @@ describe('report contents', () => {
     }
   });
 
-  for (const [code, isDay, expected] of [
-    [0, 0, '🌙 *Clear*'],
-    [0, 1, '☀️ *Clear*'],
-    [3, 0, '☁️ *Overcast*'],
-    [45, 0, '🌫️ *Fog*'],
-    [63, 0, '🌧️ *Rain*'],
-    [66, 0, '🌧️ *Freezing rain*'],
-    [73, 0, '🌨️ *Snow*'],
-    [95, 0, '⛈️ *Thunderstorms*'],
+  for (const [changes, expected] of [
+    [{}, '🌙 *Clear* and *Cold*'],
+    [{ isDay: 1 }, '☀️ *Clear* and *Cold*'],
+    [{ code: 2 }, '☁️ *Partly Cloudy* and *Cold*'],
+    [{ code: 3 }, '☁️ *Overcast* and *Cold*'],
+    [{ code: 45 }, '🌫️ *Foggy* and *Cold*'],
+    [{ code: 61 }, '🌧️ *Clear* and *Cold* with *Light Rain*'],
+    [{ code: 65, clouds: 100 }, '🌧️ *Overcast* and *Cold* with *Heavy Rain*'],
+    [{ code: 73, clouds: 60 }, '🌨️ *Partly Cloudy* and *Cold* with *Snow*'],
+    [{ code: 95, clouds: 100, wind: 25 }, '⛈️ *Overcast* and *Cold* with *Thunderstorms* and *High Winds*'],
+    [{ wind: 14 }, '🌙 *Clear* and *Cold*'],
+    [{ wind: 15 }, '🌙 *Clear* and *Cold* with *Strong Breeze*'],
+    [{ wind: 20 }, '🌙 *Clear* and *Cold* with *High Winds*'],
+    [{ summitFeels: 31 }, '🌙 *Clear* and *Freezing*'],
+    [{ summitFeels: 32 }, '🌙 *Clear* and *Cold*'],
+    [{ summitFeels: 45 }, '🌙 *Clear* and *Cool*'],
+    [{ summitFeels: 55 }, '🌙 *Clear* and *Mild*'],
+    [{ summitFeels: 68 }, '🌙 *Clear* and *Warm*'],
+    [{ summitFeels: 80 }, '🌙 *Clear* and *Hot*'],
   ]) {
-    test(`weather code ${code} (${isDay ? 'day' : 'night'}) shows ${expected}`, async () => {
-      Object.assign(conditions, { code, isDay });
-      assert.ok((await runCron()).includes(`${expected} at the summit`));
+    test(`headline for ${JSON.stringify(changes)}: ${expected}`, async () => {
+      Object.assign(conditions, changes);
+      assert.ok((await runCron()).split('\n').includes(expected));
     });
   }
 
@@ -296,7 +308,7 @@ describe('slash command', () => {
     test(`"${text}" reports hour ${hour}`, async () => {
       conditions.baseTemp = (day, h) => (day === TUESDAY ? 40 + h : 0);
       const report = await runSlash(text);
-      assert.ok(report.includes(`\n${title} | Base | Summit\n`));
+      assert.ok(report.includes(`\nMission Peak: Tuesday, Jan 13 at ${title}\n`));
       assert.ok(report.includes(`Temperature | ${40 + hour}°F`));
     });
   }

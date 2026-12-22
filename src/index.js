@@ -86,22 +86,62 @@ function getMorningData(hourlyData, targetTime) {
   };
 }
 
-// Icon and label for a WMO weather code, as used by Open-Meteo
-function describeConditions(code, isDay) {
-  if (code === 0) return { icon: isDay ? '☀️' : '🌙', label: 'Clear' };
-  if (code === 1) return { icon: isDay ? '🌤️' : '🌙', label: 'Mostly clear' };
-  if (code === 2) return { icon: isDay ? '⛅' : '☁️', label: 'Partly cloudy' };
-  if (code === 3) return { icon: '☁️', label: 'Overcast' };
-  if (code === 45 || code === 48) return { icon: '🌫️', label: 'Fog' };
-  if (code === 56 || code === 57) return { icon: '🌧️', label: 'Freezing drizzle' };
-  if (code >= 51 && code <= 55) return { icon: '🌧️', label: 'Drizzle' };
-  if (code === 66 || code === 67) return { icon: '🌧️', label: 'Freezing rain' };
-  if (code >= 61 && code <= 65) return { icon: '🌧️', label: 'Rain' };
-  if (code >= 71 && code <= 77) return { icon: '🌨️', label: 'Snow' };
-  if (code >= 80 && code <= 82) return { icon: '🌧️', label: 'Rain showers' };
-  if (code === 85 || code === 86) return { icon: '🌨️', label: 'Snow showers' };
-  if (code >= 95) return { icon: '⛈️', label: 'Thunderstorms' };
-  return { icon: '', label: 'Conditions unknown' };
+// WMO weather codes used by Open-Meteo that mean something is falling
+const PRECIPITATION = {
+  51: 'Light Drizzle', 53: 'Drizzle', 55: 'Heavy Drizzle',
+  56: 'Light Freezing Drizzle', 57: 'Freezing Drizzle',
+  61: 'Light Rain', 63: 'Rain', 65: 'Heavy Rain',
+  66: 'Light Freezing Rain', 67: 'Freezing Rain',
+  71: 'Light Snow', 73: 'Snow', 75: 'Heavy Snow', 77: 'Snow Grains',
+  80: 'Light Showers', 81: 'Showers', 82: 'Heavy Showers',
+  85: 'Light Snow Showers', 86: 'Heavy Snow Showers',
+  95: 'Thunderstorms', 96: 'Thunderstorms and Hail', 99: 'Thunderstorms and Heavy Hail',
+};
+
+function describeSky({ weatherCode, lowClouds, midClouds, highClouds }) {
+  if (weatherCode === 45 || weatherCode === 48) return 'Foggy';
+  const skies = ['Clear', 'Mostly Clear', 'Partly Cloudy', 'Overcast'];
+  if (weatherCode in skies) return skies[weatherCode];
+
+  // Precipitation codes don't describe the sky, so use cloud cover
+  const clouds = Math.max(lowClouds, midClouds, highClouds);
+  if (clouds < 20) return skies[0];
+  if (clouds < 50) return skies[1];
+  if (clouds < 85) return skies[2];
+  return skies[3];
+}
+
+function describeTemperature(feelsLike) {
+  if (feelsLike < 32) return 'Freezing';
+  if (feelsLike < 45) return 'Cold';
+  if (feelsLike < 55) return 'Cool';
+  if (feelsLike < 68) return 'Mild';
+  if (feelsLike < 80) return 'Warm';
+  return 'Hot';
+}
+
+function getConditionIcon(code, isDay) {
+  if (code >= 95) return '⛈️';
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return '🌨️';
+  if (code >= 51) return '🌧️';
+  if (code === 45 || code === 48) return '🌫️';
+  if (code === 3) return '☁️';
+  if (code === 2) return isDay ? '⛅' : '☁️';
+  if (code === 1) return isDay ? '🌤️' : '🌙';
+  if (code === 0) return isDay ? '☀️' : '🌙';
+  return '';
+}
+
+// "*Clear* and *Cold*", plus "with *Light Rain* and *High Winds*" when they apply
+function describeConditions(conditions) {
+  const extras = [];
+  if (PRECIPITATION[conditions.weatherCode]) extras.push(PRECIPITATION[conditions.weatherCode]);
+  if (conditions.windSpeed >= 20) extras.push('High Winds');
+  else if (conditions.windSpeed >= 15) extras.push('Strong Breeze');
+
+  const join = words => words.map(word => `*${word}*`).join(' and ');
+  const summary = join([describeSky(conditions), describeTemperature(conditions.feelsLike)]);
+  return extras.length ? `${summary} with ${join(extras)}` : summary;
 }
 
 function formatWind({ windSpeed, windDirection }) {
@@ -209,10 +249,11 @@ async function generateWeatherReport(env, targetHour = 5) {
 // Slack message: `blocks` is what people see, `text` is used for notifications
 function buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime }) {
   const time = formatTime(targetHour);
-  const { icon, label } = describeConditions(summit.weatherCode, summit.isDay);
+  const icon = getConditionIcon(summit.weatherCode, summit.isDay);
+  const description = describeConditions(summit);
 
   const rows = [
-    [time, 'Base', 'Summit'],
+    ['Conditions', 'Base', 'Summit'],
     ['Temperature', `${base.temperature}°F`, `${summit.temperature}°F`],
     ['Feels like', `${base.feelsLike}°F`, `${summit.feelsLike}°F`],
     ['Wind', formatWind(base), formatWind(summit)],
@@ -234,10 +275,10 @@ function buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime }
   }
 
   return {
-    text: `Mission Peak ${formatDate(targetDate).slice(0, 3)} ${time}: ${label}, ${summit.temperature}°F at summit (feels like ${summit.feelsLike}°F)`,
+    text: `Mission Peak ${formatDate(targetDate).slice(0, 3)} ${time}: ${description.replaceAll('*', '')}, ${summit.temperature}°F at summit (feels like ${summit.feelsLike}°F)`,
     blocks: [
-      { type: 'header', text: { type: 'plain_text', text: `Mission Peak: ${formatDate(targetDate)}` } },
-      { type: 'section', text: { type: 'mrkdwn', text: `${icon} *${label}* at the summit`.trim() } },
+      { type: 'header', text: { type: 'plain_text', text: `Mission Peak: ${formatDate(targetDate)} at ${time}` } },
+      { type: 'section', text: { type: 'mrkdwn', text: `${icon} ${description}`.trim() } },
       {
         type: 'table',
         column_settings: [{ align: 'left' }, { align: 'right' }, { align: 'right' }],
