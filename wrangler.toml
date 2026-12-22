@@ -17,9 +17,8 @@ head_sampling_rate = 1
 invocation_logs = true
 
 # Add these secrets using wrangler secret put
-# OPENWEATHER_API_KEY
 # SLACK_WEBHOOK_URL
-# SLACK_VERIFICATION_TOKEN
+# SLACK_SIGNING_SECRET
 
 [triggers]
 crons = ["0 3 * * 3,5"] # 8pm Mon/Wed (PT) 0300 UTC Tue/Thu

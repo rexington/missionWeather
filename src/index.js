@@ -4,40 +4,44 @@
 const OPEN_METEO_BASE_URL = 'https://api.open-meteo.com/v1/forecast';
 const AIR_QUALITY_BASE_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 
-async function fetchWeatherData(lat, lon, elevation) {
+const TIME_ZONE = 'America/Los_Angeles';
+
+async function fetchJson(name, baseUrl, params) {
+  const url = `${baseUrl}?${new URLSearchParams(params)}`;
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'MissionPeakWeatherBot/1.0' }
+  });
+  if (!response.ok) {
+    throw new Error(`${name} API error: ${response.status} ${await response.text()}`);
+  }
+  return response.json();
+}
+
+function fetchWeatherData(lat, lon, elevation) {
+  return fetchJson('Open-Meteo', OPEN_METEO_BASE_URL, {
+    latitude: lat,
+    longitude: lon,
+    elevation: elevation,
+    hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability',
+    daily: 'sunrise',
+    timezone: TIME_ZONE,
+    temperature_unit: 'fahrenheit',
+    wind_speed_unit: 'mph'
+  });
+}
+
+// Air quality is an optional line, so an outage must not stop the report.
+async function fetchAirQualityData(lat, lon) {
   try {
-    const params = new URLSearchParams({
+    return await fetchJson('Air Quality', AIR_QUALITY_BASE_URL, {
       latitude: lat,
       longitude: lon,
-      elevation: elevation,
-      hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability,shortwave_radiation',
-      daily: 'sunrise',
-      timezone: 'America/Los_Angeles',
-      temperature_unit: 'fahrenheit'
+      hourly: 'us_aqi',
+      timezone: TIME_ZONE
     });
-
-    const url = `${OPEN_METEO_BASE_URL}?${params.toString()}`;
-    console.log('Fetching weather data from:', url);
-    
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'MissionPeakWeatherBot/1.0'
-      }
-    });
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('Open-Meteo API error details:', {
-        status: response.status,
-        statusText: response.statusText,
-        url: url,
-        errorBody: errorText
-      });
-      throw new Error(`Open-Meteo API error: ${response.status} ${response.statusText} - ${errorText}`);
-    }
-    return response.json();
   } catch (error) {
-    console.error('Error fetching weather data:', error);
-    throw error;
+    console.error('Continuing without air quality:', error);
+    return null;
   }
 }
 
@@ -50,88 +54,36 @@ function getAQIDescription(aqi) {
   return "Hazardous";
 }
 
-async function fetchAirQualityData(lat, lon) {
-  try {
-    const params = new URLSearchParams({
-      latitude: lat,
-      longitude: lon,
-      hourly: 'us_aqi',
-      timezone: 'America/Los_Angeles'
-    });
-
-    const url = `${AIR_QUALITY_BASE_URL}?${params.toString()}`;
-    console.log('Fetching air quality data from:', url);
-    
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'MissionPeakWeatherBot/1.0'
-      }
-    });
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('Air Quality API error details:', {
-        status: response.status,
-        statusText: response.statusText,
-        url: url,
-        errorBody: errorText
-      });
-      throw new Error(`Air Quality API error: ${response.status} ${response.statusText} - ${errorText}`);
-    }
-    return response.json();
-  } catch (error) {
-    console.error('Error fetching air quality data:', error);
-    throw error;
-  }
+// Tomorrow's date in Pacific time as YYYY-MM-DD, matching Open-Meteo's local dates.
+// Workers run in UTC, where the evening report already falls on the next day.
+function getTomorrowDate() {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date());
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
 }
 
-function getNextMorningData(hourlyData, targetHour = 5) {
-  // Get data for specified hour - create tomorrow in Pacific Time to match weather data
-  const now = new Date();
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  
-  // Set the time in Pacific Time (America/Los_Angeles)
-  const pacificTime = new Date(tomorrow.toLocaleString("en-US", {timeZone: "America/Los_Angeles"}));
-  pacificTime.setHours(targetHour, 0, 0, 0);
-  
-  const targetTime = pacificTime.toISOString();
-  console.log('Looking for data at:', targetTime);
-  
-  // Find the exact hour in the data
-  const index = hourlyData.time.findIndex(time => {
-    const dataTime = new Date(time);
-    return dataTime.getHours() === targetHour && 
-           dataTime.getDate() === pacificTime.getDate() &&
-           dataTime.getMonth() === pacificTime.getMonth();
-  });
-  
+function getMorningData(hourlyData, targetTime) {
+  const index = hourlyData.time.indexOf(targetTime);
   if (index === -1) {
-    console.error('Could not find data for target time:', targetTime);
-    throw new Error(`No weather data available for ${formatTime(targetHour)}`);
+    throw new Error(`No weather data available for ${targetTime}`);
   }
-  
-  console.log('Found data at index:', index, 'time:', hourlyData.time[index]);
-  
+
   return {
     temperature: hourlyData.temperature_2m[index],
     humidity: hourlyData.relative_humidity_2m[index],
     windSpeed: hourlyData.wind_speed_10m[index],
     windDirection: hourlyData.wind_direction_10m[index],
-    cloudCover: hourlyData.cloud_cover[index],
     lowClouds: hourlyData.cloud_cover_low[index],
     midClouds: hourlyData.cloud_cover_mid[index],
     highClouds: hourlyData.cloud_cover_high[index],
-    precipitationProbability: hourlyData.precipitation_probability[index],
-    solarRadiation: hourlyData.shortwave_radiation[index]
+    precipitationProbability: hourlyData.precipitation_probability[index]
   };
 }
 
-function detectInversion(trailheadTemp, summitTemp) {
-  // Temperature inversion occurs when summit is warmer than trailhead
-  return summitTemp > trailheadTemp;
-}
-
-
+// Speed in mph
 function formatWindSpeed(speed) {
   if (speed < 5) return "Calm";
   if (speed < 10) return "Light breeze";
@@ -153,28 +105,14 @@ function formatTime(hour) {
   return `${hour - 12}pm`;
 }
 
-async function sendToSlack(message, webhookUrl) {
-  try {
-    // Ensure the webhook URL is properly encoded
-    const url = new URL(webhookUrl);
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        text: message,
-      }),
-    });
-    
-    if (!response.ok) {
-      throw new Error(`Slack API error: ${response.status} ${response.statusText}`);
-    }
-    
-    return response.ok;
-  } catch (error) {
-    console.error('Error sending to Slack:', error);
-    throw error;
+async function sendToSlack(payload, url) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`Slack API error: ${response.status} ${response.statusText}`);
   }
 }
 
@@ -213,73 +151,41 @@ function getGloveRecommendation(trailheadTemp, summitTemp) {
 
 
 async function generateWeatherReport(env, targetHour = 5) {
-  // Fetch weather data for both locations with delays to avoid rate limiting
-  const summitData = await fetchWeatherData(
-    env.MISSION_PEAK_SUMMIT_LAT,
-    env.MISSION_PEAK_SUMMIT_LON,
-    env.MISSION_PEAK_SUMMIT_ELEVATION
-  );
-  
-  // Add small delay between requests to avoid rate limiting
-  await new Promise(resolve => setTimeout(resolve, 100));
-  
-  const trailheadData = await fetchWeatherData(
-    env.TRAILHEAD_LAT,
-    env.TRAILHEAD_LON,
-    env.TRAILHEAD_ELEVATION
-  );
+  const [summitData, trailheadData, airQualityData] = await Promise.all([
+    fetchWeatherData(
+      env.MISSION_PEAK_SUMMIT_LAT,
+      env.MISSION_PEAK_SUMMIT_LON,
+      env.MISSION_PEAK_SUMMIT_ELEVATION
+    ),
+    fetchWeatherData(
+      env.TRAILHEAD_LAT,
+      env.TRAILHEAD_LON,
+      env.TRAILHEAD_ELEVATION
+    ),
+    fetchAirQualityData(
+      env.MISSION_PEAK_SUMMIT_LAT,
+      env.MISSION_PEAK_SUMMIT_LON
+    )
+  ]);
 
-  // Fetch air quality data for both locations with delays
-  const summitAQData = await fetchAirQualityData(
-    env.MISSION_PEAK_SUMMIT_LAT,
-    env.MISSION_PEAK_SUMMIT_LON
-  );
-  
-  // Add small delay between air quality requests
-  await new Promise(resolve => setTimeout(resolve, 100));
-  
-  const trailheadAQData = await fetchAirQualityData(
-    env.TRAILHEAD_LAT,
-    env.TRAILHEAD_LON
-  );
+  const targetDate = getTomorrowDate();
+  const targetTime = `${targetDate}T${String(targetHour).padStart(2, '0')}:00`;
 
-  const summitMorning = getNextMorningData(summitData.hourly, targetHour);
-  const trailheadMorning = getNextMorningData(trailheadData.hourly, targetHour);
-  
-  // Get air quality data for the target hour
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(targetHour, 0, 0, 0);
-  const targetTime = tomorrow.toISOString();
-  
-  const summitAQIndex = summitAQData.hourly.us_aqi[summitAQData.hourly.time.findIndex(time => 
-    new Date(time).getHours() === targetHour && 
-    new Date(time).getDate() === tomorrow.getDate() &&
-    new Date(time).getMonth() === tomorrow.getMonth()
-  )];
-  
-  const trailheadAQIndex = trailheadAQData.hourly.us_aqi[trailheadAQData.hourly.time.findIndex(time => 
-    new Date(time).getHours() === targetHour && 
-    new Date(time).getDate() === tomorrow.getDate() &&
-    new Date(time).getMonth() === tomorrow.getMonth()
-  )];
-
+  const summitMorning = getMorningData(summitData.hourly, targetTime);
+  const trailheadMorning = getMorningData(trailheadData.hourly, targetTime);
   const summitTemp = Math.round(summitMorning.temperature);
   const trailheadTemp = Math.round(trailheadMorning.temperature);
-  const hasInversion = detectInversion(trailheadTemp, summitTemp);
-  
-  // Get sunrise time for tomorrow (reuse tomorrow variable from above)
-  const tomorrowDateStr = tomorrow.toISOString().split('T')[0]; // Format: "2024-01-15"
-  
-  // Find tomorrow's sunrise in the daily data
-  const tomorrowIndex = summitData.daily.time.findIndex(date => date === tomorrowDateStr);
-  const sunriseTime = tomorrowIndex !== -1 ? formatSunriseTime(summitData.daily.sunrise[tomorrowIndex]) : 'N/A';
-  
+
+  const aqi = airQualityData?.hourly.us_aqi[airQualityData.hourly.time.indexOf(targetTime)];
+
+  const sunrise = summitData.daily.sunrise[summitData.daily.time.indexOf(targetDate)];
+  const sunriseTime = sunrise ? formatSunriseTime(sunrise) : 'N/A';
+
   const timeStr = targetHour === 5 ? 'Tomorrow Morning' : `Tomorrow at ${formatTime(targetHour)}`;
   
   // Only show air quality if it's unhealthy (AQI > 100)
-  const airQualityLine = summitAQIndex > 100 ? 
-    `• Air Quality: ${summitAQIndex} (${getAQIDescription(summitAQIndex)})\n` : '';
+  const airQualityLine = aqi > 100 ? 
+    `• Air Quality: ${aqi} (${getAQIDescription(aqi)})\n` : '';
   
   // Only show precipitation chance if it's above 10%
   const precipitationLine = summitMorning.precipitationProbability > 10 ?
@@ -296,182 +202,87 @@ async function generateWeatherReport(env, targetHour = 5) {
     `_Data provided by Open-Meteo API_`;
 }
 
-async function verifySlackRequest(request, signingSecret) {
-  try {
-    const timestamp = request.headers.get('x-slack-request-timestamp');
-    const signature = request.headers.get('x-slack-signature');
-    
-    console.log('Verifying Slack request:', { timestamp, signature });
-    
-    if (!timestamp || !signature) {
-      console.error('Missing Slack headers:', { timestamp, signature });
-      return false;
-    }
-
-    // Verify request is not older than 5 minutes
-    const now = Math.floor(Date.now() / 1000);
-    if (Math.abs(now - timestamp) > 300) {
-      console.error('Request too old:', { now, timestamp, diff: Math.abs(now - timestamp) });
-      return false;
-    }
-
-    // Get the raw body
-    const body = await request.text();
-    console.log('Request body:', body);
-    
-    // Create the signature base string
-    const sigBase = `v0:${timestamp}:${body}`;
-    
-    // Create HMAC
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(signingSecret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-    
-    const signatureBase = encoder.encode(sigBase);
-    const signatureBuffer = await crypto.subtle.sign('HMAC', key, signatureBase);
-    const signatureArray = Array.from(new Uint8Array(signatureBuffer));
-    const signatureHex = signatureArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    
-    const isValid = `v0=${signatureHex}` === signature;
-    console.log('Signature verification:', { 
-      calculated: `v0=${signatureHex}`,
-      received: signature,
-      isValid 
-    });
-    
-    return { isValid, body };
-  } catch (error) {
-    console.error('Error verifying Slack request:', error);
-    return { isValid: false, body: null };
+// Returns the request body if Slack signed it, otherwise null.
+async function readSlackRequest(request, signingSecret) {
+  if (!signingSecret) {
+    console.error('SLACK_SIGNING_SECRET is not set');
+    return null;
   }
+
+  const timestamp = request.headers.get('x-slack-request-timestamp');
+  const signature = request.headers.get('x-slack-signature')?.match(/^v0=([0-9a-f]{64})$/)?.[1];
+  if (!timestamp || !signature) return null;
+
+  // Reject anything more than 5 minutes old, including unparseable timestamps
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!(age <= 300)) return null;
+
+  const body = await request.text();
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(signingSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  const signatureBytes = Uint8Array.from(signature.match(/../g), byte => parseInt(byte, 16));
+  const isValid = await crypto.subtle.verify(
+    'HMAC', key, signatureBytes, encoder.encode(`v0:${timestamp}:${body}`)
+  );
+  return isValid ? body : null;
+}
+
+// Hour (0-23) from text like "7am", "6 pm" or "14"; defaults to 5am
+function parseTargetHour(text) {
+  const match = text.match(/(\d{1,2})(?:\s*(?:am|pm))?/i);
+  if (!match) return 5;
+
+  let hour = parseInt(match[1], 10);
+  const isPM = text.toLowerCase().includes('pm');
+  const isAM = text.toLowerCase().includes('am');
+  if (isPM && hour < 12) hour += 12;
+  if (isAM && hour === 12) hour = 0;
+
+  return hour <= 23 ? hour : 5;
+}
+
+async function replyToSlashCommand(env, targetHour, responseUrl) {
+  let reply;
+  try {
+    reply = { response_type: 'in_channel', text: await generateWeatherReport(env, targetHour) };
+  } catch (error) {
+    console.error('Error generating report for slash command:', error);
+    reply = { response_type: 'ephemeral', text: "Sorry, I couldn't get the forecast. Please try again in a few minutes." };
+  }
+  await sendToSlack(reply, responseUrl);
 }
 
 export default {
   async fetch(request, env, ctx) {
-    console.log('Received request:', {
-      method: request.method,
-      url: request.url,
-      headers: Object.fromEntries(request.headers.entries())
-    });
-
-    // Handle Slack slash command
-    if (request.method === 'POST') {
-      try {
-        // Check if this is a test request (skip signature verification)
-        const url = new URL(request.url);
-        const isTestRequest = url.searchParams.get('test') === 'true';
-        
-        let body;
-        if (isTestRequest) {
-          // For test requests, get body without signature verification
-          body = await request.text();
-          console.log('Test request detected, skipping signature verification');
-        } else {
-          // Verify the request is from Slack
-          const verification = await verifySlackRequest(request, env.SLACK_SIGNING_SECRET);
-          console.log('Slack request validation result:', verification.isValid);
-          
-          if (!verification.isValid) {
-            return new Response('Unauthorized', { status: 401 });
-          }
-          body = verification.body;
-        }
-
-        // Parse the body as form data
-        const formData = new URLSearchParams(body);
-        const command = formData.get('command')?.trim();
-        const responseUrl = formData.get('response_url');
-        const text = formData.get('text')?.trim() || '';
-        console.log('Received command:', command, 'with text:', text);
-
-        // Parse the time from the command text
-        let targetHour = 5; // default to 5am
-        const timeMatch = text.match(/(\d{1,2})(?:\s*(?:am|pm))?/i);
-        if (timeMatch) {
-          let hour = parseInt(timeMatch[1]);
-          const isPM = text.toLowerCase().includes('pm');
-          const isAM = text.toLowerCase().includes('am');
-          
-          // Handle 12-hour format
-          if (isPM && hour < 12) hour += 12;
-          if (isAM && hour === 12) hour = 0;
-          
-          // Validate hour is between 0 and 23
-          if (hour >= 0 && hour <= 23) {
-            targetHour = hour;
-          }
-        }
-        
-        if (command === '/mission-weather') {
-          console.log('Generating weather report for', formatTime(targetHour), '...');
-          const message = await generateWeatherReport(env, targetHour);
-          
-          // Send the response back to the originating channel
-          const response = await fetch(responseUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              response_type: 'in_channel',
-              text: message
-            })
-          });
-          
-          if (!response.ok) {
-            throw new Error(`Failed to send response to Slack: ${response.status} ${response.statusText}`);
-          }
-          
-          // Return an empty 200 response to acknowledge receipt
-          return new Response(null, { status: 200 });
-        }
-      } catch (error) {
-        console.error('Error handling slash command:', error);
-        return new Response(JSON.stringify({
-          response_type: 'ephemeral',
-          text: `Error: ${error.message}`
-        }), {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' }
-        });
-      }
+    if (request.method !== 'POST') {
+      return new Response('Not found', { status: 404 });
     }
 
-    // Handle test endpoint
-    if (request.method === 'GET') {
-      const url = new URL(request.url);
-      if (url.pathname === '/test' || url.searchParams.get('test') === 'true') {
-        try {
-          const message = await generateWeatherReport(env);
-          await sendToSlack(message, env.SLACK_WEBHOOK_URL);
-          return new Response('Test weather report sent successfully', { status: 200 });
-        } catch (error) {
-          console.error('Error in test endpoint:', error);
-          return new Response(`Error: ${error.message}`, { 
-            status: 500,
-            headers: {
-              'Content-Type': 'text/plain'
-            }
-          });
-        }
-      }
+    const body = await readSlackRequest(request, env.SLACK_SIGNING_SECRET);
+    if (body === null) {
+      return new Response('Unauthorized', { status: 401 });
     }
 
-    return new Response('Not found', { status: 404 });
+    const formData = new URLSearchParams(body);
+    if (formData.get('command')?.trim() !== '/mission-weather') {
+      return new Response('Not found', { status: 404 });
+    }
+
+    // Slack allows 3 seconds, so acknowledge now and send the report when it's ready
+    const targetHour = parseTargetHour(formData.get('text') || '');
+    ctx.waitUntil(replyToSlashCommand(env, targetHour, formData.get('response_url')));
+    return new Response(null, { status: 200 });
   },
 
+  // Errors are left to propagate so Cloudflare records the run as failed
   async scheduled(event, env, ctx) {
-    try {
-      const message = await generateWeatherReport(env);
-      await sendToSlack(message, env.SLACK_WEBHOOK_URL);
-      return new Response('Weather report sent successfully', { status: 200 });
-    } catch (error) {
-      return new Response(`Error: ${error.message}`, { status: 500 });
-    }
+    const message = await generateWeatherReport(env);
+    await sendToSlack({ text: message }, env.SLACK_WEBHOOK_URL);
   },
-}; 
+};

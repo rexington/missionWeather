@@ -1,4 +1,10 @@
 {
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "test": "TZ=UTC node --test"
+  },
   "dependencies": {
     "wrangler": "^4.18.0"
   }
