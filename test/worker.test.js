@@ -56,7 +56,10 @@ function weatherResponse(url) {
     hourly: {
       time: hourly(() => 0).time,
       temperature_2m: series(temp),
-      relative_humidity_2m: series(80),
+      apparent_temperature: series(summit ? 39 : 45),
+      weather_code: series(conditions.code),
+      is_day: series(conditions.isDay),
+      relative_humidity_2m: series(summit ? 85 : 80),
       wind_speed_10m: series(conditions.wind),
       wind_direction_10m: series(conditions.windDirection),
       cloud_cover: series(10),
@@ -100,11 +103,20 @@ function slashCommand(text = '', { secret = SECRET, ageSeconds = 0, query = '', 
   });
 }
 
+// Flattens a Slack payload into lines, with table cells separated by " | "
+function render({ text, blocks = [] }) {
+  return [text, ...blocks.flatMap((block) => {
+    if (block.type === 'table') return block.rows.map((row) => row.map((cell) => cell.text).join(' | '));
+    if (block.type === 'context') return block.elements.map((element) => element.text);
+    return block.text.text;
+  })].join('\n');
+}
+
 async function runCron() {
   await worker.scheduled({}, env, ctx);
   await Promise.all(pending);
   assert.equal(sent.length, 1);
-  return sent[0].body.text;
+  return render(sent[0].body);
 }
 
 async function runSlash(text) {
@@ -112,7 +124,7 @@ async function runSlash(text) {
   await Promise.all(pending);
   assert.equal(response.status, 200);
   assert.equal(sent.length, 1);
-  return sent[0].body.text;
+  return render(sent[0].body);
 }
 
 beforeEach(() => {
@@ -123,6 +135,8 @@ beforeEach(() => {
     baseTemp: 50,
     summitTemp: 46,
     wind: 2,
+    code: 0,
+    isDay: 0,
     windDirection: 270,
     rain: 0,
     aqi: () => 20,
@@ -140,29 +154,64 @@ afterEach(() => {
 });
 
 describe('report contents', () => {
-  test('includes temperatures, wind, clouds, sunrise and gloves', async () => {
+  test('shows a table of base and summit conditions', async () => {
     const report = await runCron();
-    assert.match(report, /50°F base \/ 46°F summit, Humidity: 80%/);
-    assert.match(report, /Wind: Calm from W/);
+    assert.match(report, /^Mission Peak: Tuesday, Jan 13$/m);
+    assert.match(report, /^5am \| Base \| Summit$/m);
+    assert.match(report, /^Temperature \| 50°F \| 46°F$/m);
+    assert.match(report, /^Feels like \| 45°F \| 39°F$/m);
+    assert.match(report, /^Wind \| 2 mph W \| 2 mph W$/m);
+    assert.match(report, /^Humidity \| 80% \| 85%$/m);
     assert.match(report, /Low 10%, Mid 20%, High 30%/);
-    assert.match(report, /Sunrise: 7:22am/);
-    assert.match(report, /Gloves Needed: Yes, recommended/);
+    assert.match(report, /Sunrise:\* 7:22am/);
+    assert.match(report, /Gloves:\* Yes, recommended/);
   });
+
+  test('has a tiny summary for notifications', async () => {
+    await runCron();
+    assert.equal(sent[0].body.text,
+      'Mission Peak Tue 5am: Clear, 46°F at summit (feels like 39°F)');
+  });
+
+  test('table cells are never empty and rows match the column count', async () => {
+    await runCron();
+    const { rows } = sent[0].body.blocks.find((block) => block.type === 'table');
+    for (const row of rows) {
+      assert.equal(row.length, 3);
+      for (const cell of row) assert.ok(cell.text.length > 0);
+    }
+  });
+
+  for (const [code, isDay, expected] of [
+    [0, 0, '🌙 *Clear*'],
+    [0, 1, '☀️ *Clear*'],
+    [3, 0, '☁️ *Overcast*'],
+    [45, 0, '🌫️ *Fog*'],
+    [63, 0, '🌧️ *Rain*'],
+    [66, 0, '🌧️ *Freezing rain*'],
+    [73, 0, '🌨️ *Snow*'],
+    [95, 0, '⛈️ *Thunderstorms*'],
+  ]) {
+    test(`weather code ${code} (${isDay ? 'day' : 'night'}) shows ${expected}`, async () => {
+      Object.assign(conditions, { code, isDay });
+      assert.ok((await runCron()).includes(`${expected} at the summit`));
+    });
+  }
 
   test('shows rain only above 10%', async () => {
     conditions.rain = 10;
-    assert.doesNotMatch(await runCron(), /Chance of Rain/);
+    assert.doesNotMatch(await runCron(), /Chance of rain/);
     sent = [];
     conditions.rain = 11;
-    assert.match(await runCron(), /Chance of Rain: 11%/);
+    assert.match(await runCron(), /Chance of rain \| 11% \| 11%/);
   });
 
   test('shows air quality only above 100', async () => {
     conditions.aqi = () => 100;
-    assert.doesNotMatch(await runCron(), /Air Quality/);
+    assert.doesNotMatch(await runCron(), /Air quality/);
     sent = [];
     conditions.aqi = () => 151;
-    assert.match(await runCron(), /Air Quality: 151 \(Unhealthy\)/);
+    assert.match(await runCron(), /Air quality:\* 151 \(Unhealthy\)/);
   });
 
   for (const [temp, expected] of [
@@ -173,11 +222,11 @@ describe('report contents', () => {
   ]) {
     test(`gloves at ${temp}°F: ${expected}`, async () => {
       conditions.baseTemp = conditions.summitTemp = temp;
-      assert.ok((await runCron()).includes(`Gloves Needed: ${expected}\n`));
+      assert.ok((await runCron()).includes(`*Gloves:* ${expected}\n`));
     });
   }
 
-  test('asks for wind in mph, which the wind labels assume', async () => {
+  test('asks for wind in mph, which the report displays', async () => {
     const units = [];
     intercept = (url) => {
       if (url.hostname === 'api.open-meteo.com') units.push(url.searchParams.get('wind_speed_unit'));
@@ -192,17 +241,17 @@ describe('forecast day at the scheduled time (Monday 7pm PT, already Tuesday in 
 
   test('temperature is for Tuesday 5am', async () => {
     conditions.baseTemp = (day, hour) => (day === TUESDAY && hour === 5 ? 61 : 0);
-    assert.match(await runCron(), /61°F base/);
+    assert.match(await runCron(), /Temperature \| 61°F/);
   });
 
   test('air quality is for Tuesday', async () => {
     conditions.aqi = (day) => (day === TUESDAY ? 180 : 20);
-    assert.match(await runCron(), /Air Quality: 180/);
+    assert.match(await runCron(), /Air quality:\* 180/);
   });
 
   test('sunrise is for Tuesday', async () => {
     conditions.sunrise = (day) => (day === TUESDAY ? '07:01' : '07:59');
-    assert.match(await runCron(), /Sunrise: 7:01am/);
+    assert.match(await runCron(), /Sunrise:\* 7:01am/);
   });
 });
 
@@ -210,8 +259,8 @@ describe('scheduled run', () => {
   test('still sends the report when air quality is down', async () => {
     intercept = (url) => url.hostname.startsWith('air-quality') && new Response('down', { status: 503 });
     const report = await runCron();
-    assert.match(report, /50°F base/);
-    assert.doesNotMatch(report, /Air Quality/);
+    assert.match(report, /Temperature \| 50°F/);
+    assert.doesNotMatch(report, /Air quality/);
   });
 
   test('posts to the webhook', async () => {
@@ -236,19 +285,19 @@ describe('slash command', () => {
   });
 
   for (const [text, hour, title] of [
-    ['', 5, 'Tomorrow Morning'],
-    ['7am', 7, 'Tomorrow at 7am'],
-    ['6 pm', 18, 'Tomorrow at 6pm'],
-    ['12am', 0, 'Tomorrow at 12am'],
-    ['12pm', 12, 'Tomorrow at 12pm'],
-    ['14', 14, 'Tomorrow at 2pm'],
-    ['99', 5, 'Tomorrow Morning'],
+    ['', 5, '5am'],
+    ['7am', 7, '7am'],
+    ['6 pm', 18, '6pm'],
+    ['12am', 0, '12am'],
+    ['12pm', 12, '12pm'],
+    ['14', 14, '2pm'],
+    ['99', 5, '5am'],
   ]) {
     test(`"${text}" reports hour ${hour}`, async () => {
       conditions.baseTemp = (day, h) => (day === TUESDAY ? 40 + h : 0);
       const report = await runSlash(text);
-      assert.ok(report.includes(`MP Weather for ${title}*`));
-      assert.ok(report.includes(`${40 + hour}°F base`));
+      assert.ok(report.includes(`\n${title} | Base | Summit\n`));
+      assert.ok(report.includes(`Temperature | ${40 + hour}°F`));
     });
   }
 

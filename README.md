@@ -5,7 +5,8 @@ A Cloudflare Worker that provides detailed weather reports for Mission Peak trai
 ## Features
 
 - Fetches weather data for both trailhead and summit locations
-- Reports base and summit temperature, wind, cloud cover, sunrise and whether you need gloves
+- Shows base and summit temperature, feels-like, wind and humidity in a table
+- Reports conditions, cloud cover, sunrise and whether you need gloves
 - Mentions rain and air quality only when they matter
 - Sends formatted reports to Slack
 - Supports on-demand weather reports via Slack slash command

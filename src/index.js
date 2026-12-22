@@ -22,7 +22,7 @@ function fetchWeatherData(lat, lon, elevation) {
     latitude: lat,
     longitude: lon,
     elevation: elevation,
-    hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability',
+    hourly: 'temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability',
     daily: 'sunrise',
     timezone: TIME_ZONE,
     temperature_unit: 'fahrenheit',
@@ -72,7 +72,10 @@ function getMorningData(hourlyData, targetTime) {
   }
 
   return {
-    temperature: hourlyData.temperature_2m[index],
+    temperature: Math.round(hourlyData.temperature_2m[index]),
+    feelsLike: Math.round(hourlyData.apparent_temperature[index]),
+    weatherCode: hourlyData.weather_code[index],
+    isDay: hourlyData.is_day[index] === 1,
     humidity: hourlyData.relative_humidity_2m[index],
     windSpeed: hourlyData.wind_speed_10m[index],
     windDirection: hourlyData.wind_direction_10m[index],
@@ -83,13 +86,34 @@ function getMorningData(hourlyData, targetTime) {
   };
 }
 
-// Speed in mph
-function formatWindSpeed(speed) {
-  if (speed < 5) return "Calm";
-  if (speed < 10) return "Light breeze";
-  if (speed < 15) return "Moderate breeze";
-  if (speed < 20) return "Strong breeze";
-  return "High winds";
+// Icon and label for a WMO weather code, as used by Open-Meteo
+function describeConditions(code, isDay) {
+  if (code === 0) return { icon: isDay ? '☀️' : '🌙', label: 'Clear' };
+  if (code === 1) return { icon: isDay ? '🌤️' : '🌙', label: 'Mostly clear' };
+  if (code === 2) return { icon: isDay ? '⛅' : '☁️', label: 'Partly cloudy' };
+  if (code === 3) return { icon: '☁️', label: 'Overcast' };
+  if (code === 45 || code === 48) return { icon: '🌫️', label: 'Fog' };
+  if (code === 56 || code === 57) return { icon: '🌧️', label: 'Freezing drizzle' };
+  if (code >= 51 && code <= 55) return { icon: '🌧️', label: 'Drizzle' };
+  if (code === 66 || code === 67) return { icon: '🌧️', label: 'Freezing rain' };
+  if (code >= 61 && code <= 65) return { icon: '🌧️', label: 'Rain' };
+  if (code >= 71 && code <= 77) return { icon: '🌨️', label: 'Snow' };
+  if (code >= 80 && code <= 82) return { icon: '🌧️', label: 'Rain showers' };
+  if (code === 85 || code === 86) return { icon: '🌨️', label: 'Snow showers' };
+  if (code >= 95) return { icon: '⛈️', label: 'Thunderstorms' };
+  return { icon: '', label: 'Conditions unknown' };
+}
+
+function formatWind({ windSpeed, windDirection }) {
+  const speed = Math.round(windSpeed);
+  return speed === 0 ? 'Calm' : `${speed} mph ${getWindDirection(windDirection)}`;
+}
+
+// "2026-01-13" -> "Tuesday, Jan 13"
+function formatDate(date) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric'
+  }).format(new Date(`${date}T00:00:00Z`));
 }
 
 function getWindDirection(degrees) {
@@ -112,7 +136,7 @@ async function sendToSlack(payload, url) {
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error(`Slack API error: ${response.status} ${response.statusText}`);
+    throw new Error(`Slack API error: ${response.status} ${await response.text()}`);
   }
 }
 
@@ -171,35 +195,58 @@ async function generateWeatherReport(env, targetHour = 5) {
   const targetDate = getTomorrowDate();
   const targetTime = `${targetDate}T${String(targetHour).padStart(2, '0')}:00`;
 
-  const summitMorning = getMorningData(summitData.hourly, targetTime);
-  const trailheadMorning = getMorningData(trailheadData.hourly, targetTime);
-  const summitTemp = Math.round(summitMorning.temperature);
-  const trailheadTemp = Math.round(trailheadMorning.temperature);
+  const summit = getMorningData(summitData.hourly, targetTime);
+  const base = getMorningData(trailheadData.hourly, targetTime);
 
   const aqi = airQualityData?.hourly.us_aqi[airQualityData.hourly.time.indexOf(targetTime)];
 
   const sunrise = summitData.daily.sunrise[summitData.daily.time.indexOf(targetDate)];
   const sunriseTime = sunrise ? formatSunriseTime(sunrise) : 'N/A';
 
-  const timeStr = targetHour === 5 ? 'Tomorrow Morning' : `Tomorrow at ${formatTime(targetHour)}`;
-  
+  return buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime });
+}
+
+// Slack message: `blocks` is what people see, `text` is used for notifications
+function buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime }) {
+  const time = formatTime(targetHour);
+  const { icon, label } = describeConditions(summit.weatherCode, summit.isDay);
+
+  const rows = [
+    [time, 'Base', 'Summit'],
+    ['Temperature', `${base.temperature}°F`, `${summit.temperature}°F`],
+    ['Feels like', `${base.feelsLike}°F`, `${summit.feelsLike}°F`],
+    ['Wind', formatWind(base), formatWind(summit)],
+    ['Humidity', `${base.humidity}%`, `${summit.humidity}%`],
+  ];
+  // Only show chance of rain if it's above 10% somewhere
+  if (Math.max(base.precipitationProbability, summit.precipitationProbability) > 10) {
+    rows.push(['Chance of rain', `${base.precipitationProbability}%`, `${summit.precipitationProbability}%`]);
+  }
+
+  const details = [
+    `*Clouds:* Low ${summit.lowClouds}%, Mid ${summit.midClouds}%, High ${summit.highClouds}%`,
+    `*Sunrise:* ${sunriseTime}`,
+    `*Gloves:* ${getGloveRecommendation(base.temperature, summit.temperature)}`,
+  ];
   // Only show air quality if it's unhealthy (AQI > 100)
-  const airQualityLine = aqi > 100 ? 
-    `• Air Quality: ${aqi} (${getAQIDescription(aqi)})\n` : '';
-  
-  // Only show precipitation chance if it's above 10%
-  const precipitationLine = summitMorning.precipitationProbability > 10 ?
-    `• Chance of Rain: ${summitMorning.precipitationProbability}%\n` : '';
-  
-  return `🌄 *MP Weather for ${timeStr}* 🌄\n\n` +
-    `• Temp: ${trailheadTemp}°F base / ${summitTemp}°F summit, Humidity: ${trailheadMorning.humidity}%\n` +
-    `• Wind: ${formatWindSpeed(summitMorning.windSpeed)} from ${getWindDirection(summitMorning.windDirection)}\n` +
-    precipitationLine +
-    airQualityLine +
-    `• Cloud Cover: Low ${Math.round(summitMorning.lowClouds)}%, Mid ${Math.round(summitMorning.midClouds)}%, High ${Math.round(summitMorning.highClouds)}%\n` +
-    `• Sunrise: ${sunriseTime}\n` +
-    `• Gloves Needed: ${getGloveRecommendation(trailheadTemp, summitTemp)}\n\n` +
-    `_Data provided by Open-Meteo API_`;
+  if (aqi > 100) {
+    details.push(`*Air quality:* ${aqi} (${getAQIDescription(aqi)})`);
+  }
+
+  return {
+    text: `Mission Peak ${formatDate(targetDate).slice(0, 3)} ${time}: ${label}, ${summit.temperature}°F at summit (feels like ${summit.feelsLike}°F)`,
+    blocks: [
+      { type: 'header', text: { type: 'plain_text', text: `Mission Peak: ${formatDate(targetDate)}` } },
+      { type: 'section', text: { type: 'mrkdwn', text: `${icon} *${label}* at the summit`.trim() } },
+      {
+        type: 'table',
+        column_settings: [{ align: 'left' }, { align: 'right' }, { align: 'right' }],
+        rows: rows.map(row => row.map(text => ({ type: 'raw_text', text }))),
+      },
+      { type: 'section', text: { type: 'mrkdwn', text: details.join('\n') } },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: 'Forecast from Open-Meteo' }] },
+    ],
+  };
 }
 
 // Returns the request body if Slack signed it, otherwise null.
@@ -250,7 +297,7 @@ function parseTargetHour(text) {
 async function replyToSlashCommand(env, targetHour, responseUrl) {
   let reply;
   try {
-    reply = { response_type: 'in_channel', text: await generateWeatherReport(env, targetHour) };
+    reply = { response_type: 'in_channel', ...await generateWeatherReport(env, targetHour) };
   } catch (error) {
     console.error('Error generating report for slash command:', error);
     reply = { response_type: 'ephemeral', text: "Sorry, I couldn't get the forecast. Please try again in a few minutes." };
@@ -282,7 +329,6 @@ export default {
 
   // Errors are left to propagate so Cloudflare records the run as failed
   async scheduled(event, env, ctx) {
-    const message = await generateWeatherReport(env);
-    await sendToSlack({ text: message }, env.SLACK_WEBHOOK_URL);
+    await sendToSlack(await generateWeatherReport(env), env.SLACK_WEBHOOK_URL);
   },
 };
