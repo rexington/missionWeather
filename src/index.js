@@ -253,7 +253,7 @@ function buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime }
   const description = describeConditions(summit);
 
   const rows = [
-    ['Conditions', 'Base', 'Summit'],
+    ['\u00a0', 'Base', 'Summit'], // looks blank; Slack may reject an empty cell
     ['Temperature', `${base.temperature}°F`, `${summit.temperature}°F`],
     ['Feels like', `${base.feelsLike}°F`, `${summit.feelsLike}°F`],
     ['Wind', formatWind(base), formatWind(summit)],

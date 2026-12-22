@@ -159,7 +159,7 @@ describe('report contents', () => {
   test('shows a table of base and summit conditions', async () => {
     const report = await runCron();
     assert.match(report, /^Mission Peak: Tuesday, Jan 13 at 5am$/m);
-    assert.match(report, /^Conditions \| Base \| Summit$/m);
+    assert.match(report, /^\u00a0 \| Base \| Summit$/m);
     assert.match(report, /^Temperature \| 50°F \| 46°F$/m);
     assert.match(report, /^Feels like \| 45°F \| 39°F$/m);
     assert.match(report, /^Wind \| 2 mph W \| 2 mph W$/m);
