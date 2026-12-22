@@ -133,7 +133,7 @@ beforeEach(() => {
   intercept = null;
   conditions = {
     baseTemp: 50,
-    summitTemp: 46,
+    summitTemp: 44,
     summitFeels: 39,
     clouds: 10,
     wind: 2,
@@ -160,7 +160,7 @@ describe('report contents', () => {
     const report = await runCron();
     assert.match(report, /^Mission Peak: Tuesday, Jan 13 at 5am$/m);
     assert.match(report, /^\u00a0 \| Base \| Summit$/m);
-    assert.match(report, /^Temp \| 50°F \| 46°F$/m);
+    assert.match(report, /^Temp \| 50°F \| 44°F$/m);
     assert.match(report, /^Feels like \| 45°F \| 39°F$/m);
     assert.match(report, /^Wind \(mph\) \| 2 W \| 2 W$/m);
     assert.match(report, /^Humidity \| 80% \| 85%$/m);
@@ -172,7 +172,7 @@ describe('report contents', () => {
   test('has a tiny summary for notifications', async () => {
     await runCron();
     assert.equal(sent[0].body.text,
-      'Mission Peak Tue 5am: Clear and Cold, 46°F at summit (feels like 39°F)');
+      'Mission Peak Tue 5am: Clear and Cold, 44°F at summit (feels like 39°F)');
   });
 
   test('table cells are never empty and rows match the column count', async () => {
@@ -197,12 +197,12 @@ describe('report contents', () => {
     [{ wind: 14 }, '🌙 *Clear* and *Cold*'],
     [{ wind: 15 }, '🌙 *Clear* and *Cold* with *Strong Breeze*'],
     [{ wind: 20 }, '🌙 *Clear* and *Cold* with *High Winds*'],
-    [{ summitFeels: 31 }, '🌙 *Clear* and *Freezing*'],
-    [{ summitFeels: 32 }, '🌙 *Clear* and *Cold*'],
-    [{ summitFeels: 45 }, '🌙 *Clear* and *Cool*'],
-    [{ summitFeels: 55 }, '🌙 *Clear* and *Mild*'],
-    [{ summitFeels: 68 }, '🌙 *Clear* and *Warm*'],
-    [{ summitFeels: 80 }, '🌙 *Clear* and *Hot*'],
+    [{ summitTemp: 31 }, '🌙 *Clear* and *Freezing*'],
+    [{ summitTemp: 32, summitFeels: 22 }, '🌙 *Clear* and *Cold*'],
+    [{ summitTemp: 45 }, '🌙 *Clear* and *Cool*'],
+    [{ summitTemp: 55 }, '🌙 *Clear* and *Mild*'],
+    [{ summitTemp: 68 }, '🌙 *Clear* and *Warm*'],
+    [{ summitTemp: 80 }, '🌙 *Clear* and *Hot*'],
   ]) {
     test(`headline for ${JSON.stringify(changes)}: ${expected}`, async () => {
       Object.assign(conditions, changes);

@@ -111,12 +111,12 @@ function describeSky({ weatherCode, lowClouds, midClouds, highClouds }) {
   return skies[3];
 }
 
-function describeTemperature(feelsLike) {
-  if (feelsLike < 32) return 'Freezing';
-  if (feelsLike < 45) return 'Cold';
-  if (feelsLike < 55) return 'Cool';
-  if (feelsLike < 68) return 'Mild';
-  if (feelsLike < 80) return 'Warm';
+function describeTemperature(temperature) {
+  if (temperature < 32) return 'Freezing';
+  if (temperature < 45) return 'Cold';
+  if (temperature < 55) return 'Cool';
+  if (temperature < 68) return 'Mild';
+  if (temperature < 80) return 'Warm';
   return 'Hot';
 }
 
@@ -140,7 +140,7 @@ function describeConditions(conditions) {
   else if (conditions.windSpeed >= 15) extras.push('Strong Breeze');
 
   const join = words => words.map(word => `*${word}*`).join(' and ');
-  const summary = join([describeSky(conditions), describeTemperature(conditions.feelsLike)]);
+  const summary = join([describeSky(conditions), describeTemperature(conditions.temperature)]);
   return extras.length ? `${summary} with ${join(extras)}` : summary;
 }
 
