@@ -160,9 +160,9 @@ describe('report contents', () => {
     const report = await runCron();
     assert.match(report, /^Mission Peak: Tuesday, Jan 13 at 5am$/m);
     assert.match(report, /^\u00a0 \| Base \| Summit$/m);
-    assert.match(report, /^Temperature \| 50°F \| 46°F$/m);
+    assert.match(report, /^Temp \| 50°F \| 46°F$/m);
     assert.match(report, /^Feels like \| 45°F \| 39°F$/m);
-    assert.match(report, /^Wind \| 2 mph W \| 2 mph W$/m);
+    assert.match(report, /^Wind \(mph\) \| 2 W \| 2 W$/m);
     assert.match(report, /^Humidity \| 80% \| 85%$/m);
     assert.match(report, /Low 10%, Mid 15%, High 5%/);
     assert.match(report, /Sunrise:\* 7:22am/);
@@ -212,10 +212,10 @@ describe('report contents', () => {
 
   test('shows rain only above 10%', async () => {
     conditions.rain = 10;
-    assert.doesNotMatch(await runCron(), /Chance of rain/);
+    assert.doesNotMatch(await runCron(), /^Rain \|/m);
     sent = [];
     conditions.rain = 11;
-    assert.match(await runCron(), /Chance of rain \| 11% \| 11%/);
+    assert.match(await runCron(), /^Rain \| 11% \| 11%$/m);
   });
 
   test('shows air quality only above 100', async () => {
@@ -253,7 +253,7 @@ describe('forecast day at the scheduled time (Monday 7pm PT, already Tuesday in 
 
   test('temperature is for Tuesday 5am', async () => {
     conditions.baseTemp = (day, hour) => (day === TUESDAY && hour === 5 ? 61 : 0);
-    assert.match(await runCron(), /Temperature \| 61°F/);
+    assert.match(await runCron(), /Temp \| 61°F/);
   });
 
   test('air quality is for Tuesday', async () => {
@@ -271,7 +271,7 @@ describe('scheduled run', () => {
   test('still sends the report when air quality is down', async () => {
     intercept = (url) => url.hostname.startsWith('air-quality') && new Response('down', { status: 503 });
     const report = await runCron();
-    assert.match(report, /Temperature \| 50°F/);
+    assert.match(report, /Temp \| 50°F/);
     assert.doesNotMatch(report, /Air quality/);
   });
 
@@ -309,7 +309,7 @@ describe('slash command', () => {
       conditions.baseTemp = (day, h) => (day === TUESDAY ? 40 + h : 0);
       const report = await runSlash(text);
       assert.ok(report.includes(`\nMission Peak: Tuesday, Jan 13 at ${title}\n`));
-      assert.ok(report.includes(`Temperature | ${40 + hour}°F`));
+      assert.ok(report.includes(`Temp | ${40 + hour}°F`));
     });
   }
 

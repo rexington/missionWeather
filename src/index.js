@@ -146,7 +146,7 @@ function describeConditions(conditions) {
 
 function formatWind({ windSpeed, windDirection }) {
   const speed = Math.round(windSpeed);
-  return speed === 0 ? 'Calm' : `${speed} mph ${getWindDirection(windDirection)}`;
+  return speed === 0 ? 'Calm' : `${speed} ${getWindDirection(windDirection)}`;
 }
 
 // "2026-01-13" -> "Tuesday, Jan 13"
@@ -254,14 +254,14 @@ function buildMessage({ targetDate, targetHour, base, summit, aqi, sunriseTime }
 
   const rows = [
     ['\u00a0', 'Base', 'Summit'], // looks blank; Slack may reject an empty cell
-    ['Temperature', `${base.temperature}°F`, `${summit.temperature}°F`],
+    ['Temp', `${base.temperature}°F`, `${summit.temperature}°F`],
     ['Feels like', `${base.feelsLike}°F`, `${summit.feelsLike}°F`],
-    ['Wind', formatWind(base), formatWind(summit)],
+    ['Wind (mph)', formatWind(base), formatWind(summit)],
     ['Humidity', `${base.humidity}%`, `${summit.humidity}%`],
   ];
   // Only show chance of rain if it's above 10% somewhere
   if (Math.max(base.precipitationProbability, summit.precipitationProbability) > 10) {
-    rows.push(['Chance of rain', `${base.precipitationProbability}%`, `${summit.precipitationProbability}%`]);
+    rows.push(['Rain', `${base.precipitationProbability}%`, `${summit.precipitationProbability}%`]);
   }
 
   const details = [
